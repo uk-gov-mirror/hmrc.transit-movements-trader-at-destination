@@ -25,13 +25,16 @@ import play.api.mvc.BodyParsers
 
 import scala.concurrent.ExecutionContext
 
-class AuthenticatedGetArrivalForWriteActionProvider @Inject()(
+trait AuthenticatedGetArrivalForWriteActionProvider {
+  def apply(arrivalId: ArrivalId): ActionBuilder[ArrivalRequest, AnyContent]
+}
+class AuthenticatedGetArrivalForWriteActionProviderImpl @Inject()(
   lock: LockActionProvider,
   authenticate: AuthenticateActionProvider,
   getArrival: AuthenticatedGetArrivalActionProvider,
   ec: ExecutionContext,
   parser: BodyParsers.Default
-) {
+) extends  AuthenticatedGetArrivalForWriteActionProvider{
 
   def apply(arrivalId: ArrivalId): ActionBuilder[ArrivalRequest, AnyContent] =
     lock(arrivalId) andThen authenticate() andThen getArrival(arrivalId)

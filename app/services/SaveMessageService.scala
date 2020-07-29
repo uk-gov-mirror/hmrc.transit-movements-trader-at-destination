@@ -17,13 +17,17 @@
 package services
 
 import com.google.inject.Inject
+import models.SubmissionProcessingResult._
+import models.Arrival
 import models.ArrivalStatus
 import models.MessageResponse
 import models.MessageSender
+import models.MessageType
 import models.SubmissionProcessingResult
-import models.SubmissionProcessingResult._
 import play.api.Logger
 import repositories.ArrivalMovementRepository
+import uk.gov.hmrc.http.HeaderCarrier
+import utils.XMLTransformer
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
@@ -33,6 +37,7 @@ import scala.xml.NodeSeq
 
 class SaveMessageService @Inject()(arrivalMovementRepository: ArrivalMovementRepository,
                                    arrivalMovementService: ArrivalMovementMessageService,
+                                   submitMessageService: SubmitMessageService,
                                    xmlValidationService: XmlValidationService)(implicit ec: ExecutionContext) {
 
   def validateXmlAndSaveMessage(messageXml: NodeSeq,
@@ -46,29 +51,36 @@ class SaveMessageService @Inject()(arrivalMovementRepository: ArrivalMovementRep
             arrivalMovementRepository
               .addResponseMessage(messageSender.arrivalId, message, arrivalStatus)
               .map {
-                case Success(_) => {
-
+                case Success(_) =>
                   Logger.info(s"Saved message successfully")
-
                   SubmissionSuccess
-                }
-                case Failure(e) => {
-
+                case Failure(e) =>
                   Logger.info(s"Failed to save message $e")
-
                   SubmissionFailureInternal
-                }
               }
-          case None => {
-
+          case None =>
             Logger.info(s"Failed to save message")
-
             Future.successful(SubmissionFailureExternal)
-          }
         }
-      case Failure(e) => {
+      case Failure(e) =>
         Logger.warn(s"Failure to validate against XSD. Exception: ${e.getMessage}")
         Future.successful(SubmissionFailureExternal)
-      }
     }
+
+  def saveRequestMessage(arrival: Arrival, xml: NodeSeq, messageType: MessageType, arrivalStatus: ArrivalStatus)(
+    implicit hc: HeaderCarrier): Future[SubmissionProcessingResult] = {
+    val updatedXml = XMLTransformer.getUpdatedRequestBody(arrival.arrivalId, arrival.nextMessageCorrelationId, xml)
+
+    arrivalMovementService
+      .makeMovementMessageWithStatus(arrival.nextMessageCorrelationId, messageType)(updatedXml)
+      .map {
+        message =>
+          submitMessageService
+            .submitMessage(arrival.arrivalId, arrival.nextMessageId, message, arrivalStatus)
+      }
+      .getOrElse {
+        Logger.warn("Invalid data: missing either DatOfPreMES9, TimOfPreMES10 or DocNumHEA5")
+        Future.successful(SubmissionProcessingResult.SubmissionFailureExternal)
+      }
+  }
 }

@@ -16,47 +16,31 @@
 
 package controllers
 
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
+import java.time.{LocalDate, LocalDateTime, LocalTime}
 
 import base.SpecBase
 import cats.data.NonEmptyList
 import connectors.MessageConnector
+import controllers.actions.{AuthenticatedGetArrivalForWriteActionProvider, FakeAuthenticatedGetArrivalForWriteActionProvider}
 import generators.ModelGenerators
-import models.MessageStatus.SubmissionFailed
-import models.MessageStatus.SubmissionPending
-import models.MessageStatus.SubmissionSucceeded
-import models.response.ResponseArrivalWithMessages
-import models.response.ResponseMovementMessage
-import models.Arrival
-import models.ArrivalId
-import models.ArrivalStatus
-import models.MessageId
-import models.MessageType
-import models.MovementMessageWithStatus
-import models.MovementMessageWithoutStatus
-import models.MovementReferenceNumber
-import models.SubmissionProcessingResult
-import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers.{eq => eqTo}
-import org.mockito.ArgumentMatchers.any
+import models.MessageStatus.{SubmissionFailed, SubmissionSucceeded}
+import models.response.{ResponseArrivalWithMessages, ResponseMovementMessage}
+import models.{Arrival, ArrivalId, ArrivalStatus, MessageId, MovementMessageWithStatus, MovementMessageWithoutStatus, MovementReferenceNumber, SubmissionProcessingResult}
+import org.mockito.ArgumentMatchers.{any, eq => eqTo}
 import org.mockito.Mockito._
-import org.scalacheck.Arbitrary.arbitrary
 import org.scalacheck.Arbitrary
-import org.scalacheck.Gen
+import org.scalacheck.Arbitrary.arbitrary
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.concurrent.IntegrationPatience
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import play.api.inject.bind
 import play.api.libs.json.Json
+import play.api.mvc.AnyContentAsXml
 import play.api.test.FakeRequest
 import play.api.test.Helpers._
-import repositories.ArrivalMovementRepository
-import repositories.LockRepository
-import services.SubmitMessageService
+import repositories.{ArrivalMovementRepository, LockRepository}
+import services.{SaveMessageService, SubmitMessageService}
 import utils.Format
-import scala.xml.Utility.trim
 
 import scala.concurrent.Future
 
@@ -80,76 +64,36 @@ class MessagesControllerSpec extends SpecBase with ScalaCheckPropertyChecks with
       </HEAHEA>
     </CC044A>
 
-  val movementMessage = MovementMessageWithStatus(
-    localDateTime,
-    MessageType.UnloadingRemarks,
-    requestXmlBody,
-    SubmissionPending,
-    2
-  )
-
   val messageId = MessageId.fromIndex(0)
 
   val arrivalId = arbitrary[ArrivalId].sample.value
 
-  val arrivalWithOneMessage: Gen[Arrival] = for {
-    arrival <- arbitrary[Arrival]
-  } yield {
-    arrival.copy(
-      arrivalId = arrivalId,
-      movementReferenceNumber = mrn,
-      eoriNumber = "eori",
-      status = ArrivalStatus.Initialized,
-      messages = NonEmptyList.one(movementMessage),
-      nextMessageCorrelationId = movementMessage.messageCorrelationId,
-      created = localDateTime,
-      updated = localDateTime
-    )
-  }
-
-  val arrival = arrivalWithOneMessage.sample.value
+  val arrival = arbitrary[Arrival].sample.value
 
   "MessagesController" - {
 
     "post" - {
 
       "must return Accepted, add the message to the movement, send the message upstream and set the message state to SubmissionSucceeded" in {
-        val mockArrivalMovementRepository                     = mock[ArrivalMovementRepository]
-        val mockLockRepository                                = mock[LockRepository]
-        val mockSubmitMessageService                          = mock[SubmitMessageService]
-        val captor: ArgumentCaptor[MovementMessageWithStatus] = ArgumentCaptor.forClass(classOf[MovementMessageWithStatus])
+        val mockSaveMessageService  = mock[SaveMessageService]
+        val fakeArrivalWrite        = FakeAuthenticatedGetArrivalForWriteActionProvider(arrival)
 
-        when(mockLockRepository.lock(any())).thenReturn(Future.successful(true))
-        when(mockLockRepository.unlock(any())).thenReturn(Future.successful(()))
-        when(mockArrivalMovementRepository.get(any())).thenReturn(Future.successful(Some(arrival)))
-
-        when(mockSubmitMessageService.submitMessage(any(), any(), any(), eqTo(ArrivalStatus.UnloadingRemarksSubmitted))(any()))
+        when(mockSaveMessageService.saveRequestMessage(any(), any(), any(), eqTo(ArrivalStatus.UnloadingRemarksSubmitted))(any()))
           .thenReturn(Future.successful(SubmissionProcessingResult.SubmissionSuccess))
 
         val application = baseApplicationBuilder
           .overrides(
-            bind[ArrivalMovementRepository].toInstance(mockArrivalMovementRepository),
-            bind[LockRepository].toInstance(mockLockRepository),
-            bind[SubmitMessageService].toInstance(mockSubmitMessageService)
+            bind[AuthenticatedGetArrivalForWriteActionProvider].toInstance(fakeArrivalWrite),
+            bind[SaveMessageService].toInstance(mockSaveMessageService)
           )
           .build()
 
         running(application) {
-          val request = FakeRequest(POST, routes.MessagesController.post(arrival.arrivalId).url).withXmlBody(requestXmlBody)
-          val result  = route(application, request).value
+          val request: FakeRequest[AnyContentAsXml] = FakeRequest(POST, routes.MessagesController.post(arrival.arrivalId).url).withXmlBody(requestXmlBody)
+          val result                                = route(application, request).value
 
           status(result) mustEqual ACCEPTED
           header("Location", result).value must be(routes.MessagesController.getMessage(arrival.arrivalId, MessageId.fromIndex(1)).url)
-          verify(mockSubmitMessageService, times(1)).submitMessage(eqTo(arrival.arrivalId),
-                                                                   eqTo(MessageId.fromIndex(1)),
-                                                                   captor.capture(),
-                                                                   eqTo(ArrivalStatus.UnloadingRemarksSubmitted))(any())
-          val movement: MovementMessageWithStatus = captor.getValue
-          movement.messageCorrelationId mustEqual movementMessage.messageCorrelationId
-          movement.status mustEqual movementMessage.status
-          movement.messageType mustEqual movementMessage.messageType
-          movement.dateTime mustEqual movementMessage.dateTime
-          movement.message.map(trim) mustEqual movementMessage.message.map(trim)
         }
       }
 
@@ -157,6 +101,7 @@ class MessagesControllerSpec extends SpecBase with ScalaCheckPropertyChecks with
         val mockArrivalMovementRepository = mock[ArrivalMovementRepository]
         val mockMessageConnector          = mock[MessageConnector]
         val mockLockRepository            = mock[LockRepository]
+        val fakeArrivalWrite        = FakeAuthenticatedGetArrivalForWriteActionProvider(arrival)
 
         when(mockLockRepository.lock(any())).thenReturn(Future.successful(true))
         when(mockLockRepository.unlock(any())).thenReturn(Future.successful(()))

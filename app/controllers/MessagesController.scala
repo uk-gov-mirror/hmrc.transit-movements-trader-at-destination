@@ -19,12 +19,14 @@ package controllers
 import controllers.actions.AuthenticatedGetArrivalForReadActionProvider
 import controllers.actions.AuthenticatedGetArrivalForWriteActionProvider
 import javax.inject.Inject
+import models.MessageStatus.SubmissionFailed
 import models.ArrivalId
 import models.ArrivalStatus
 import models.MessageId
 import models.MessageType
-import models.SubmissionProcessingResult
-import models.MessageStatus.SubmissionFailed
+import models.SubmissionProcessingResult.SubmissionFailureExternal
+import models.SubmissionProcessingResult.SubmissionFailureInternal
+import models.SubmissionProcessingResult.SubmissionSuccess
 import models.request.ArrivalRequest
 import models.response.ResponseArrivalWithMessages
 import models.response.ResponseMovementMessage
@@ -33,10 +35,8 @@ import play.api.libs.json.Json
 import play.api.mvc.Action
 import play.api.mvc.AnyContent
 import play.api.mvc.ControllerComponents
-import services.ArrivalMovementMessageService
-import services.SubmitMessageService
+import services.SaveMessageService
 import uk.gov.hmrc.play.bootstrap.controller.BackendController
-import utils.XMLTransformer
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
@@ -44,10 +44,9 @@ import scala.xml.NodeSeq
 
 class MessagesController @Inject()(
   cc: ControllerComponents,
-  arrivalMovementService: ArrivalMovementMessageService,
-  submitMessageService: SubmitMessageService,
   authenticateForRead: AuthenticatedGetArrivalForReadActionProvider,
-  authenticateForWrite: AuthenticatedGetArrivalForWriteActionProvider
+  authenticateForWrite: AuthenticatedGetArrivalForWriteActionProvider,
+  saveMessageService: SaveMessageService
 )(implicit ec: ExecutionContext)
     extends BackendController(cc) {
 
@@ -55,29 +54,20 @@ class MessagesController @Inject()(
     implicit request: ArrivalRequest[NodeSeq] =>
       MessageType.getMessageType(request.body) match {
         case Some(MessageType.UnloadingRemarks) =>
-          val updatedXml = XMLTransformer.getUpdatedRequestBody(request.arrival.arrivalId, request.arrival.nextMessageCorrelationId, request.body)
-          arrivalMovementService
-            .makeMovementMessageWithStatus(request.arrival.nextMessageCorrelationId, MessageType.UnloadingRemarks)(updatedXml)
-            .map {
-              message =>
-                submitMessageService
-                  .submitMessage(arrivalId, request.arrival.nextMessageId, message, ArrivalStatus.UnloadingRemarksSubmitted)
-                  .map {
-                    case SubmissionProcessingResult.SubmissionSuccess =>
-                      Accepted("Message accepted")
-                        .withHeaders("Location" -> routes.MessagesController.getMessage(request.arrival.arrivalId, request.arrival.nextMessageId).url)
+          val processingResult =
+            saveMessageService.saveRequestMessage(request.arrival, request.body, MessageType.UnloadingRemarks, ArrivalStatus.UnloadingRemarksSubmitted)
 
-                    case SubmissionProcessingResult.SubmissionFailureInternal =>
-                      InternalServerError
-
-                    case SubmissionProcessingResult.SubmissionFailureExternal =>
-                      BadGateway
-                  }
-            }
-            .getOrElse {
-              Logger.warn("Invalid data: missing either DatOfPreMES9, TimOfPreMES10 or DocNumHEA5")
-              Future.successful(BadRequest("Invalid data: missing either DatOfPreMES9, TimOfPreMES10 or DocNumHEA5"))
-            }
+          processingResult map {
+            case SubmissionSuccess =>
+              Accepted("Message accepted")
+                .withHeaders("Location" -> routes.MessagesController.getMessage(request.arrival.arrivalId, request.arrival.nextMessageId).url)
+            case SubmissionFailureInternal =>
+              Logger.error(s"Internal Submission Failure: $processingResult ")
+              InternalServerError(s"Internal Submission Failure: $processingResult ")
+            case SubmissionFailureExternal =>
+              Logger.error(s"External Submission Failure: $processingResult")
+              InternalServerError(s"External Submission Failure: $processingResult")
+          }
         case _ =>
           Future.successful(NotImplemented)
       }
@@ -87,7 +77,7 @@ class MessagesController @Inject()(
     implicit request =>
       val messages = request.arrival.messages.toList
 
-      if (messages.isDefinedAt(messageId.index) && messages(messageId.index).optStatus != Some(SubmissionFailed))
+      if (messages.isDefinedAt(messageId.index) && !messages(messageId.index).optStatus.contains(SubmissionFailed))
         Ok(Json.toJsObject(ResponseMovementMessage.build(arrivalId, messageId, messages(messageId.index))))
       else NotFound
   }
