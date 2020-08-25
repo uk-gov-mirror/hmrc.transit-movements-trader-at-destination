@@ -16,8 +16,14 @@
 
 package controllers
 
+import audit.AuditService
+import audit.AuditType
 import cats.data.NonEmptyList
-import controllers.actions._
+import controllers.actions.AuthenticateActionProvider
+import controllers.actions.AuthenticatedGetArrivalForReadActionProvider
+import controllers.actions.AuthenticatedGetArrivalForWriteActionProvider
+import controllers.actions.AuthenticatedGetOptionalArrivalForWriteActionProvider
+import controllers.actions.ValidateMessageSenderNodeFilter
 import javax.inject.Inject
 import models.MessageStatus.SubmissionSucceeded
 import models.ArrivalId
@@ -55,6 +61,7 @@ class MovementsController @Inject()(
   authenticatedArrivalForRead: AuthenticatedGetArrivalForReadActionProvider,
   authenticatedOptionalArrival: AuthenticatedGetOptionalArrivalForWriteActionProvider,
   authenticateForWrite: AuthenticatedGetArrivalForWriteActionProvider,
+  auditService: AuditService,
   arrivalIdRepository: ArrivalIdRepository,
   validateMessageSenderNode: ValidateMessageSenderNodeFilter
 )(implicit ec: ExecutionContext)
@@ -80,6 +87,7 @@ class MovementsController @Inject()(
                   case SubmissionFailureExternal => BadGateway
                   case SubmissionFailureRejected => BadRequest("Failed schema validation")
                   case SubmissionSuccess =>
+                    auditService.auditEvent(AuditType.ArrivalNotificationSubmitted, request.body)
                     Accepted("Message accepted")
                       .withHeaders("Location" -> routes.MovementsController.getArrival(arrival.arrivalId).url)
                 }
@@ -99,6 +107,7 @@ class MovementsController @Inject()(
                     case SubmissionFailureInternal => InternalServerError
                     case SubmissionFailureRejected => BadRequest("Failed schema validation")
                     case SubmissionSuccess =>
+                      auditService.auditEvent(AuditType.ArrivalNotificationSubmitted, request.body)
                       Accepted("Message accepted")
                         .withHeaders("Location" -> routes.MovementsController.getArrival(arrival.arrivalId).url)
                   }
@@ -131,6 +140,7 @@ class MovementsController @Inject()(
               case SubmissionFailureExternal => BadGateway
               case SubmissionFailureRejected => BadRequest("Failed schema validation")
               case SubmissionSuccess =>
+                auditService.auditEvent(AuditType.ArrivalNotificationReSubmitted, request.body)
                 Accepted("Message accepted")
                   .withHeaders("Location" -> routes.MovementsController.getArrival(request.arrival.arrivalId).url)
             }
@@ -161,4 +171,5 @@ class MovementsController @Inject()(
             InternalServerError(s"Failed with the following error: $e")
         }
   }
+
 }
