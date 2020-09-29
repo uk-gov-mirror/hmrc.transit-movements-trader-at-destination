@@ -114,7 +114,11 @@ class ArrivalMessageSummaryService {
 
         val rejectionNotificationCount = rejectionNotifications.length
 
-        if (rejectionNotificationCount > 0 && unloadingRemarksCount(arrival.messages) == rejectionNotificationCount)
+        val goodsReleased = getLatestMessageWithoutStatus(arrival.messagesWithId)(GoodsReleased)
+
+        val goodsReleasedCount = goodsReleased.length
+
+        if (rejectionNotificationCount > 0 && goodsReleasedCount == 0)
           Some(rejectionNotifications.maxBy(_._1.messageCorrelationId))
         else
           None

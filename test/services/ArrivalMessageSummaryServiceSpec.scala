@@ -50,6 +50,7 @@ class ArrivalMessageSummaryServiceSpec extends SpecBase with ModelGenerators wit
   val ie043Gen = messageGeneratorResponse(UnloadingPermission)
   val ie044Gen = messageGeneratorSent(UnloadingRemarks)
   val ie058Gen = messageGeneratorResponse(UnloadingRemarksRejection)
+  val ie025Gen = messageGeneratorResponse(GoodsReleased)
 
   def arrivalMovement(msgs: NonEmptyList[MovementMessage]): Gen[Arrival] =
     for {
@@ -571,12 +572,17 @@ class ArrivalMessageSummaryServiceSpec extends SpecBase with ModelGenerators wit
 
       }
 
-      "IE044 and no IE058 when there has been an IE044 correction" in {
+      "IE044 and no IE058 when there has been an IE044 correction and IE025 has been returned" in {
         val service = new ArrivalMessageSummaryService
 
-        forAll(ie007Gen.submitted.msgCorrId(1), ie043Gen.msgCorrId(2), ie044Gen.msgCorrId(3), ie058Gen.msgCorrId(4), ie044Gen.msgCorrId(5)) {
-          case (ie007, ie0043, ie044Old, ie058, ie044) =>
-            val messages = NonEmptyList.of(ie007, ie0043, ie044Old, ie058, ie044)
+        forAll(ie007Gen.submitted.msgCorrId(1),
+               ie043Gen.msgCorrId(2),
+               ie044Gen.msgCorrId(3),
+               ie058Gen.msgCorrId(4),
+               ie044Gen.msgCorrId(5),
+               ie025Gen.msgCorrId(6)) {
+          case (ie007, ie0043, ie044Old, ie058, ie044, ie025) =>
+            val messages = NonEmptyList.of(ie007, ie0043, ie044Old, ie058, ie044, ie025)
 
             forAll(arrivalMovement(messages)) {
               arrival =>
@@ -610,6 +616,34 @@ class ArrivalMessageSummaryServiceSpec extends SpecBase with ModelGenerators wit
                                   MessageId.fromMessageIdValue(2),
                                   MessageId.fromMessageIdValue(5),
                                   MessageId.fromMessageIdValue(6))
+
+                service.arrivalMessagesSummary(arrival) mustEqual expectedMessageSummary
+            }
+        }
+
+      }
+
+      "latest IE044 and IE058 when there has been multiple IE044 submissions before rejection" in {
+        val service = new ArrivalMessageSummaryService
+
+        forAll(ie007Gen.submitted.msgCorrId(1),
+               ie043Gen.msgCorrId(2),
+               ie044Gen.msgCorrId(3),
+               ie044Gen.msgCorrId(4),
+               ie058Gen.msgCorrId(5),
+               ie044Gen.msgCorrId(6)) {
+          case (ie007, ie0043, ie044Older, ie044Old, ie058, ie044) =>
+            val messages = NonEmptyList.of(ie007, ie0043, ie044Older, ie044Old, ie058, ie044, ie058)
+
+            forAll(arrivalMovement(messages)) {
+              arrival =>
+                val expectedMessageSummary =
+                  MessagesSummary(arrival,
+                                  MessageId.fromMessageIdValue(1).value,
+                                  None,
+                                  MessageId.fromMessageIdValue(2),
+                                  MessageId.fromMessageIdValue(6),
+                                  MessageId.fromMessageIdValue(5))
 
                 service.arrivalMessagesSummary(arrival) mustEqual expectedMessageSummary
             }
