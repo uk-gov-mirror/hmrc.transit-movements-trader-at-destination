@@ -16,6 +16,7 @@
 
 package base
 
+import com.codahale.metrics.SharedMetricRegistries
 import controllers.actions.AuthenticateActionProvider
 import controllers.actions.FakeAuthenticateActionProvider
 import org.scalatest.freespec.AnyFreeSpec
@@ -36,9 +37,11 @@ trait SpecBase extends AnyFreeSpec with Matchers with MockitoSugar with ScalaFut
 
   def fakeRequest: FakeRequest[AnyContentAsEmpty.type] = FakeRequest("", "")
 
-  protected def baseApplicationBuilder: GuiceApplicationBuilder =
+  protected def baseApplicationBuilder: GuiceApplicationBuilder = {
+    SharedMetricRegistries.clear()
     new GuiceApplicationBuilder()
       .overrides(
         bind[AuthenticateActionProvider].to[FakeAuthenticateActionProvider]
       )
+  }
 }

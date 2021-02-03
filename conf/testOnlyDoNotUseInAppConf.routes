@@ -12,5 +12,7 @@
 + nocsrf
 DELETE  /test-only/transit-movements-trader-at-destination/dropArrivalMovementCollection controllers.testOnly.TestOnlyController.dropArrivalMovementCollection
 
+GET /test-only/transit-movements-trader-at-destination/workers/get-rejection-count       controllers.testOnly.TestOnlyWorkerController.countArrivalRejections()
+
 # Add all the application routes to the prod.routes file
 ->         /                          prod.Routes

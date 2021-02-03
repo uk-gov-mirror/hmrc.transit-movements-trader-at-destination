@@ -16,6 +16,7 @@
 
 package utils
 
+import com.codahale.metrics.SharedMetricRegistries
 import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.must.Matchers
 import play.api.inject.guice.GuiceApplicationBuilder
@@ -24,8 +25,10 @@ import play.api.test.Helpers.running
 
 class MessageTranslationSpec extends AnyFreeSpec with Matchers {
 
-  val appBuilder: GuiceApplicationBuilder =
+  val appBuilder: GuiceApplicationBuilder = {
+    SharedMetricRegistries.clear()
     new GuiceApplicationBuilder().configure("message-translation-file" -> "TestMessageTranslation.json")
+  }
 
   ".translate" - {
 

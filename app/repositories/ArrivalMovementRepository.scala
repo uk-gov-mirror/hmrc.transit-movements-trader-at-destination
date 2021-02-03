@@ -33,18 +33,25 @@ import models.CompoundStatusUpdate
 import models.MessageId
 import models.MessageStatus
 import models.MessageStatusUpdate
+import models.MessageType.ArrivalRejection
 import models.MongoDateTimeFormats
 import models.MovementMessage
 import models.MovementReferenceNumber
 import models.response.ResponseArrival
+import models.workers.FunctionalErrorCount
+import play.api.libs.json.JsNumber
 import play.api.libs.json.JsObject
+import play.api.libs.json.JsPath
+import play.api.libs.json.JsString
 import play.api.libs.json.Json
+import play.api.libs.json.Reads
 import play.modules.reactivemongo.ReactiveMongoApi
 import reactivemongo.api.Cursor
 import reactivemongo.bson.BSONDocument
 import reactivemongo.api.bson.collection.BSONSerializationPack
 import reactivemongo.api.indexes.Index.Aux
 import reactivemongo.api.indexes.IndexType
+import reactivemongo.core.commands.Match
 import reactivemongo.play.json.ImplicitBSONHandlers.JsObjectDocumentWriter
 import reactivemongo.play.json.collection.JSONCollection
 import utils.IndexUtils
@@ -74,6 +81,11 @@ class ArrivalMovementRepository @Inject()(mongo: ReactiveMongoApi, appConfig: Ap
     options = BSONDocument("expireAfterSeconds" -> appConfig.cacheTtl)
   )
 
+  private val messageTypeIndex: Aux[BSONSerializationPack.type] = IndexUtils.index(
+    key = Seq("messages.messageType" -> IndexType.Ascending),
+    name = Some("message-type-index")
+  )
+
   val started: Future[Unit] = {
     collection
       .flatMap {
@@ -81,6 +93,7 @@ class ArrivalMovementRepository @Inject()(mongo: ReactiveMongoApi, appConfig: Ap
           for {
             _   <- jsonCollection.indexesManager.ensure(eoriNumberIndex)
             _   <- jsonCollection.indexesManager.ensure(movementReferenceNumber)
+            _   <- jsonCollection.indexesManager.ensure(messageTypeIndex)
             res <- jsonCollection.indexesManager.ensure(lastUpdatedIndex)
           } yield res
       }
@@ -250,6 +263,53 @@ class ArrivalMovementRepository @Inject()(mongo: ReactiveMongoApi, appConfig: Ap
             .getOrElse(Failure(new Exception("Failed to update arrival")))
         }
     }
+  }
+
+  def getCounterOfByErrorsByTypeAndPointer: Future[List[FunctionalErrorCount]] = collection.flatMap {
+    col =>
+      import col.aggregationFramework.Match
+      import col.aggregationFramework.Group
+      import col.aggregationFramework.First
+      import col.aggregationFramework.Sum
+      import col.aggregationFramework.UnwindField
+      import col.aggregationFramework.Unwind
+      import col.aggregationFramework.Project
+
+      val matchOperator = Match(Json.obj("messages.messageType" -> ArrivalRejection.code))
+
+      val filterQuery =
+        Json.obj(
+          "$filter" -> Json
+            .obj("input" -> "$messages",
+                 "as"    -> "message",
+                 "cond"  -> Json.obj("$eq" -> Json.arr(JsString("$$message.messageType"), JsString(ArrivalRejection.code)))))
+
+      val projectOperator = Project(Json.obj("rejectedMessages" -> filterQuery))
+
+      val unwindRejectedMessagesOperator = UnwindField("rejectedMessages")
+      val unwindFunctionalErrorsOperator = Unwind("rejectedMessages.messageJson.CC008A.FUNERRER1", None, preserveNullAndEmptyArrays = Some(true))
+
+      val groupOperator = Group(
+        Json.obj(
+          "errorType"    -> s"$$rejectedMessages.messageJson.${ArrivalRejection.rootNode}.FUNERRER1.ErrTypER11",
+          "errorPointer" -> s"$$rejectedMessages.messageJson.${ArrivalRejection.rootNode}.FUNERRER1.ErrPoiER12"
+        ))(
+        "errorType"    -> First(JsString("$rejectedMessages.messageJson.CC008A.FUNERRER1.ErrTypER11")),
+        "errorPointer" -> First(JsString("$rejectedMessages.messageJson.CC008A.FUNERRER1.ErrPoiER12")),
+        "count"        -> Sum(JsNumber(1))
+      )
+
+      col
+        .aggregatorContext[FunctionalErrorCount](
+          firstOperator = matchOperator,
+          otherOperators = List(projectOperator, unwindRejectedMessagesOperator, unwindFunctionalErrorsOperator, unwindFunctionalErrorsOperator, groupOperator)
+        )
+        .prepared
+        .cursor
+        .collect[List](
+          maxDocs = Int.MaxValue,
+          err = Cursor.FailOnError[List[FunctionalErrorCount]]()
+        )
   }
 }
 

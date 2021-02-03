@@ -36,11 +36,13 @@ import models.ChannelType.api
 import models.ChannelType.web
 import models.MessageId
 import models.MessageType
+import models.MessageType.ArrivalRejection
 import models.MongoDateTimeFormats
 import models.MovementMessageWithStatus
 import models.MovementMessageWithoutStatus
 import models.MovementReferenceNumber
 import models.response.ResponseArrival
+import models.workers.FunctionalErrorCount
 import org.scalacheck.Arbitrary.arbitrary
 import org.scalactic.source
 import org.scalatest.exceptions.StackDepthException
@@ -57,6 +59,7 @@ import scala.concurrent.ExecutionContext.Implicits.global
 import scala.reflect.ClassTag
 import scala.util.Failure
 import scala.util.Success
+import scala.xml.NodeSeq
 
 class ArrivalMovementRepositorySpec extends ItSpecBase with FailOnUnindexedQueries with MongoDateTimeFormats {
 
@@ -634,7 +637,103 @@ class ArrivalMovementRepositorySpec extends ItSpecBase with FailOnUnindexedQueri
           result mustBe Seq.empty[Arrival]
         }
       }
+    }
 
+    "getCounterOfByErrorsByTypeAndPointer" - {
+
+      def arrivalMessage(messageType: MessageType): MovementMessageWithoutStatus = {
+        val message = xml.XML.loadString(s"<${messageType.rootNode}>test</${messageType.rootNode}>")
+        MovementMessageWithoutStatus(LocalDateTime.now(), messageType, message, 2)
+      }
+
+      def arrivalRejectedMessage(messageCorrelationId: Int, typeAndPointer: Seq[(Int,String)]): MovementMessageWithoutStatus = {
+        val message: NodeSeq = xml.XML.loadString(
+          s"""<CC008A>
+             |  <SynIdeMES1>SOME</SynIdeMES1>
+             |  <SynVerNumMES2>3</SynVerNumMES2>
+             |  <MesSenMES3>ME.YOU</MesSenMES3>
+             |  <MesRecMES6>SOME-87-2</MesRecMES6>
+             |  <DatOfPreMES9>20201211</DatOfPreMES9>
+             |  <TimOfPreMES10>0915</TimOfPreMES10>
+             |  <IntConRefMES11>1234567890976</IntConRefMES11>
+             |  <AppRefMES14>APPREF</AppRefMES14>
+             |  <TesIndMES18>0</TesIndMES18>
+             |  <MesIdeMES19>1234567890976</MesIdeMES19>
+             |  <MesTypMES20>AB12234C</MesTypMES20>
+             |  <HEAHEA>
+             |    <DocNumHEA5>MovementReference</DocNumHEA5>
+             |    <ArrRejDatHEA142>20191018</ArrRejDatHEA142>
+             |    <ArrRejReaHEA242>Invalid Arrival Message</ArrRejReaHEA242>
+             |  </HEAHEA>${
+                  typeAndPointer.map { case (errorType, errorPointer) =>
+                    s"""<FUNERRER1>
+                       | <ErrTypER11>$errorType</ErrTypER11>
+                       | <ErrPoiER12>$errorPointer</ErrPoiER12>
+                       | <OriAttValER14>MovementReference</OriAttValER14>
+                       |</FUNERRER1>""".stripMargin
+                  }.mkString ("\n")
+                }
+              |</CC008A>""".stripMargin)
+
+              MovementMessageWithoutStatus(LocalDateTime.now(), ArrivalRejection, message, messageCorrelationId)
+            }
+
+      "should return the count of all IE008 Messages with the error type and pointer" in {
+        database.flatMap(_.drop()).futureValue
+
+        val app: Application = builder.build()
+
+        running(app) {
+          started(app).futureValue
+
+          val repo: ArrivalMovementRepository = app.injector.instanceOf[ArrivalMovementRepository]
+
+          // ====================================== initial setup =====================================================================================
+
+          val arb = arbitrary[Arrival].suchThat(_.messages.exists(_.messageType != ArrivalRejection)).sample.value
+
+          repo.insert(arb.copy(arrivalId = ArrivalId(1))).futureValue
+          repo.insert(arb.copy(arrivalId = ArrivalId(2))).futureValue
+          repo.insert(arb.copy(arrivalId = ArrivalId(3))).futureValue
+          repo.insert(arb.copy(arrivalId = ArrivalId(4))).futureValue
+          repo.insert(arb.copy(arrivalId = ArrivalId(5))).futureValue
+
+          // ====================================== invalid data setup ================================================================================
+          repo.addResponseMessage(ArrivalId(1), arrivalRejectedMessage(1, Seq(4 ->  "Invalid")), ArrivalStatus.ArrivalRejected).futureValue
+          repo.addResponseMessage(ArrivalId(1), arrivalRejectedMessage(1, Seq(4 ->  "Invalid")), ArrivalStatus.ArrivalRejected).futureValue
+          repo.addResponseMessage(ArrivalId(1), arrivalRejectedMessage(1, Seq(4 ->  "Invalid2")), ArrivalStatus.ArrivalRejected).futureValue
+          repo.addResponseMessage(ArrivalId(1), arrivalRejectedMessage(1, Seq(6 ->  "Something with Six")), ArrivalStatus.ArrivalRejected).futureValue
+          repo.addResponseMessage(ArrivalId(1), arrivalRejectedMessage(1, Seq(3 ->  "Something Special")), ArrivalStatus.ArrivalRejected).futureValue
+
+          repo.addResponseMessage(ArrivalId(2), arrivalRejectedMessage(2, Seq(4 ->  "Invalid")), ArrivalStatus.ArrivalRejected).futureValue
+          repo.addResponseMessage(ArrivalId(2), arrivalRejectedMessage(2, Seq()), ArrivalStatus.ArrivalRejected).futureValue
+          repo.addResponseMessage(ArrivalId(2), arrivalRejectedMessage(2, Seq(6 ->  "Something with Six",  4 ->  "Invalid")), ArrivalStatus.ArrivalRejected).futureValue
+
+          repo.addResponseMessage(ArrivalId(3), arrivalRejectedMessage(3, Seq(3 ->  "Something Special")), ArrivalStatus.ArrivalRejected).futureValue
+          repo.addResponseMessage(ArrivalId(3), arrivalRejectedMessage(3, Seq(3 ->  "Something Special")), ArrivalStatus.ArrivalRejected).futureValue
+
+          repo.addResponseMessage(ArrivalId(5), arrivalRejectedMessage(6, Seq()), ArrivalStatus.ArrivalRejected).futureValue
+
+          // ====================================== valid data setup ================================================================================
+          repo.addResponseMessage(ArrivalId(2), arrivalMessage(MessageType.UnloadingRemarks), ArrivalStatus.UnloadingRemarksSubmitted).futureValue
+          repo.addResponseMessage(ArrivalId(2), arrivalMessage(MessageType.GoodsReleased), ArrivalStatus.GoodsReleased).futureValue
+
+          repo.addResponseMessage(ArrivalId(3), arrivalMessage(MessageType.GoodsReleased), ArrivalStatus.GoodsReleased).futureValue
+
+          repo.addResponseMessage(ArrivalId(4), arrivalMessage(MessageType.GoodsReleased), ArrivalStatus.GoodsReleased).futureValue
+
+          // ====================================== get the count ==========================================================================================
+
+          repo.getCounterOfByErrorsByTypeAndPointer.futureValue must (have size(5) and contain allElementsOf(Seq(
+            FunctionalErrorCount(Some(3), Some("Something Special"), 3),
+            FunctionalErrorCount(Some(6), Some("Something with Six"), 2),
+            FunctionalErrorCount(Some(4), Some("Invalid2"), 1),
+            FunctionalErrorCount(Some(4), Some("Invalid"), 4),
+            FunctionalErrorCount(None, None, 2)
+          )))
+
+        }
+      }
     }
   }
 

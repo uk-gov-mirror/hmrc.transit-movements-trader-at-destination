@@ -17,23 +17,31 @@
 package config
 
 import com.google.inject.AbstractModule
+import com.google.inject.Provider
 import controllers.actions.AuthenticateActionProvider
 import controllers.actions.AuthenticateActionProviderImpl
 import controllers.actions.AuthenticatedGetArrivalForReadActionProvider
 import controllers.actions.AuthenticatedGetArrivalForReadActionProviderImpl
 import controllers.actions.AuthenticatedGetOptionalArrivalForWriteActionProvider
 import controllers.actions.AuthenticatedGetOptionalArrivalForWriteActionProviderImpl
+import metrics.MetricsService
 import repositories.ArrivalMovementRepository
 import utils.MessageTranslation
+import workers.CountArrivalRejectionsWorker
+
+import javax.inject.Inject
+import scala.concurrent.ExecutionContext
 
 class Module extends AbstractModule {
 
   override def configure(): Unit = {
     bind(classOf[AppConfig]).asEagerSingleton()
+    bind(classOf[MetricsService]).asEagerSingleton()
     bind(classOf[AuthenticateActionProvider]).to(classOf[AuthenticateActionProviderImpl]).asEagerSingleton()
     bind(classOf[ArrivalMovementRepository]).asEagerSingleton()
     bind(classOf[AuthenticatedGetOptionalArrivalForWriteActionProvider]).to(classOf[AuthenticatedGetOptionalArrivalForWriteActionProviderImpl])
     bind(classOf[AuthenticatedGetArrivalForReadActionProvider]).to(classOf[AuthenticatedGetArrivalForReadActionProviderImpl])
     bind(classOf[MessageTranslation]).asEagerSingleton()
+    bind(classOf[CountArrivalRejectionsWorker]).asEagerSingleton()
   }
 }

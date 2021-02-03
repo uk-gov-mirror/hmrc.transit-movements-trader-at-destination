@@ -38,13 +38,25 @@ sealed trait MovementMessage {
 }
 
 sealed trait XmlToJson extends Logging {
-  protected def toJson(xml: NodeSeq): JsObject =
-    Try(Json.parse(XML.toJSONObject(xml.toString).toString).as[JsObject]) match {
+  protected def toJson(messageType: MessageType, xml: NodeSeq): JsObject =
+    Try(Json.parse(XML.toJSONObject(xml.toString).toString).as[JsObject](changeTypeToArray(messageType))) match {
       case Success(data) => data
       case Failure(error) =>
         logger.error(s"Failed to convert xml to json with error: ${error.getMessage}")
         Json.obj()
     }
+
+  def changeTypeToArray(messageType: MessageType): Reads[JsObject] =
+    (__ \ messageType.rootNode \ "FUNERRER1").json
+      .update(
+        Reads.of[JsObject].map(obj => JsArray(Seq(obj))) orElse Reads.of[JsArray]
+      )
+      .orElse(
+        (__ \ messageType.rootNode).json.update(
+          __.read[JsObject].map(_ ++ Json.obj("FUNERRER1" -> Seq.empty[JsObject]))
+        )
+      )
+
 }
 
 final case class MovementMessageWithStatus private (dateTime: LocalDateTime,
@@ -102,7 +114,7 @@ object MovementMessageWithStatus extends NodeSeqFormat with MongoDateTimeFormats
     OFormat(readsMovementMessage, writesMovementMessage)
 
   def apply(dateTime: LocalDateTime, messageType: MessageType, message: NodeSeq, status: MessageStatus, messageCorrelationId: Int): MovementMessageWithStatus =
-    MovementMessageWithStatus(dateTime, messageType, message, status, messageCorrelationId, toJson(message))
+    MovementMessageWithStatus(dateTime, messageType, message, status, messageCorrelationId, toJson(messageType, message))
 }
 
 object MovementMessageWithoutStatus extends NodeSeqFormat with MongoDateTimeFormats with XmlToJson {
@@ -127,5 +139,5 @@ object MovementMessageWithoutStatus extends NodeSeqFormat with MongoDateTimeForm
     OFormat(readsMovementMessage, writesMovementMessage)
 
   def apply(dateTime: LocalDateTime, messageType: MessageType, message: NodeSeq, messageCorrelationId: Int): MovementMessageWithoutStatus =
-    MovementMessageWithoutStatus(dateTime, messageType, message, messageCorrelationId, toJson(message))
+    MovementMessageWithoutStatus(dateTime, messageType, message, messageCorrelationId, toJson(messageType, message))
 }
