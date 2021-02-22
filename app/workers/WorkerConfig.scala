@@ -16,10 +16,13 @@
 
 package workers
 
-import javax.inject.Inject
-import play.api.Configuration
+import com.typesafe.config.Config
 
-import scala.concurrent.duration.FiniteDuration
+import javax.inject.Inject
+import play.api.{ConfigLoader, Configuration}
+
+import java.util.concurrent.TimeUnit
+import scala.concurrent.duration.{DurationConversions, DurationLong, FiniteDuration, NANOSECONDS, TimeUnit}
 
 class WorkerConfig @Inject()(config: Configuration) {
 
@@ -42,3 +45,48 @@ case class WorkerSettings(
   elements: Int,
   per: FiniteDuration
 )
+
+trait JobConfig {
+  val enabled: Boolean
+}
+
+object JobConfig {
+  implicit val reader: ConfigLoader[JobConfig] = (config: Config, path: String) => {
+    ConfigLoader.optionLoader[ScheduledJobConfig]
+      .load(config, path)
+      .orElse(
+        ConfigLoader.optionLoader[StartUpJobConfig]
+        .load(config, path)
+      ).getOrElse(throw new IllegalStateException("Could not parse config into Scheduled or Start up Job"))
+  }
+}
+
+case class ScheduledJobConfig(
+                               enabled: Boolean,
+                               interval: FiniteDuration,
+                               groupSize: Int,
+                               parallelism: Int,
+                               elements: Int,
+                               per: FiniteDuration
+                             ) extends JobConfig {}
+
+object ScheduledJobConfig {
+  implicit val reader: ConfigLoader[ScheduledJobConfig] = (config: Config, path: String) => ScheduledJobConfig(
+    enabled = config.getBoolean("enabled"),
+    interval = FiniteDuration(config.getDuration("interval").toNanos, TimeUnit.NANOSECONDS),
+    groupSize = config.getInt("group-size"),
+    parallelism = config.getInt("parallelism"),
+    elements = config.getInt("throttle.elements"),
+    per = FiniteDuration(config.getDuration("throttle.per").toNanos, TimeUnit.NANOSECONDS)
+  )
+}
+
+case class StartUpJobConfig(
+                           enabled: Boolean
+                           ) extends JobConfig
+
+object StartUpJobConfig {
+  implicit val reader: ConfigLoader[StartUpJobConfig] = (config: Config, path: String) => StartUpJobConfig(
+    enabled = config.getBoolean("enabled")
+  )
+}
